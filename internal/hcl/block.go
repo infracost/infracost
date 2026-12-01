@@ -303,7 +303,9 @@ type BlockBuilder struct {
 	SetAttributes []SetAttributesFunc
 	Logger        zerolog.Logger
 	HCLParser     *modules.SharedHCLParser
-	isGraph       bool
+	// AllowedDirs are extra dirs, beyond the repo, that module files may be read from in app mode.
+	AllowedDirs []string
+	isGraph     bool
 }
 
 // NewBlock returns a Block with Context and child Blocks initialised.
@@ -448,7 +450,7 @@ func (b BlockBuilder) CloneBlock(block *Block, index cty.Value) *Block {
 // BuildModuleBlocks loads all the Blocks for the module at the given path
 func (b BlockBuilder) BuildModuleBlocks(block *Block, modulePath string, rootPath string) (Blocks, error) {
 	var blocks Blocks
-	moduleFiles, err := loadDirectory(b.HCLParser, b.Logger, modulePath, true)
+	moduleFiles, err := loadDirectory(b.HCLParser, b.Logger, modulePath, true, b.AllowedDirs)
 	if err != nil {
 		return blocks, fmt.Errorf("failed to load module %s: %w", block.Label(), err)
 	}

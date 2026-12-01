@@ -2601,3 +2601,75 @@ func Test_uniqueDependencyPaths(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadVarFile_ConfinedInAppMode(t *testing.T) {
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
+	outside := filepath.Join(tmp, "outside")
+	require.NoError(t, os.MkdirAll(repo, 0700))
+	require.NoError(t, os.MkdirAll(outside, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "in.tfvars"), []byte(`a = "in"`), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "out.tfvars"), []byte(`a = "secret"`), 0600))
+	t.Chdir(repo)
+	t.Setenv("INFRACOST_CI_PLATFORM", "github_app")
+
+	p := &Parser{hclParser: modules.NewSharedHCLParser(), logger: zerolog.Nop()}
+
+	vars, err := p.loadVarFile("in.tfvars")
+	require.NoError(t, err)
+	assert.Equal(t, cty.StringVal("in"), vars["a"])
+
+	_, err = p.loadVarFile("../outside/out.tfvars")
+	assert.Error(t, err)
+}
+
+func TestLoadDirectory_SkipsSymlinkedFilesOutsideRepo(t *testing.T) {
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
+	outside := filepath.Join(tmp, "outside")
+	require.NoError(t, os.MkdirAll(repo, 0700))
+	require.NoError(t, os.MkdirAll(outside, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "main.tf"), []byte(`variable "ok" {}`), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "leak.tf.json"), []byte(`{"variable": {"leak": {}}}`), 0600))
+	require.NoError(t, os.Symlink(filepath.Join(outside, "leak.tf.json"), filepath.Join(repo, "main.tf.json")))
+	t.Chdir(repo)
+	t.Setenv("INFRACOST_CI_PLATFORM", "github_app")
+
+	files, err := loadDirectory(modules.NewSharedHCLParser(), zerolog.Nop(), repo, true, nil)
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	assert.Equal(t, filepath.Join(repo, "main.tf"), files[0].path)
+}
+
+func TestLoadDirectory_SkippedOverrideDoesNotHideTF(t *testing.T) {
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
+	outside := filepath.Join(tmp, "outside")
+	require.NoError(t, os.MkdirAll(repo, 0700))
+	require.NoError(t, os.MkdirAll(outside, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "main.tf"), []byte(`variable "ok" {}`), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "x.tofu"), []byte(`variable "x" {}`), 0600))
+	require.NoError(t, os.Symlink(filepath.Join(outside, "x.tofu"), filepath.Join(repo, "main.tofu")))
+	t.Chdir(repo)
+	t.Setenv("INFRACOST_CI_PLATFORM", "github_app")
+
+	files, err := loadDirectory(modules.NewSharedHCLParser(), zerolog.Nop(), repo, true, nil)
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	assert.Equal(t, filepath.Join(repo, "main.tf"), files[0].path)
+}
+
+func TestLoadDirectory_ChecksListedDir(t *testing.T) {
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
+	deep := filepath.Join(repo, "a", "b")
+	for _, d := range []string{deep, filepath.Join(tmp, "outside")} {
+		require.NoError(t, os.MkdirAll(d, 0700))
+	}
+	require.NoError(t, os.Symlink(filepath.Join(tmp, "outside"), filepath.Join(repo, "out")))
+	t.Chdir(repo)
+	t.Setenv("INFRACOST_CI_PLATFORM", "github_app")
+
+	_, err := loadDirectory(modules.NewSharedHCLParser(), zerolog.Nop(), filepath.Join(repo, "out")+"/../a", true, nil)
+	assert.Error(t, err)
+}

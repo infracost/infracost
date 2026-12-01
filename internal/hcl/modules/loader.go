@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/infracost/infracost/internal/config"
 	"github.com/infracost/infracost/internal/schema"
+	"github.com/infracost/infracost/internal/security"
 	intSync "github.com/infracost/infracost/internal/sync"
 )
 
@@ -699,7 +701,33 @@ func HasOpenTofuExtension(name string) bool {
 	return filepath.Ext(name) == ".tofu" || strings.HasSuffix(name, ".tofu.json")
 }
 
+// DownloadDirs returns the directories that remote modules and terragrunt sources are downloaded to.
+func (m *ModuleLoader) DownloadDirs() []string {
+	if m == nil {
+		return nil
+	}
+	base := filepath.Join(m.cachePath, config.InfracostDir)
+	if security.IsSymlink(base) {
+		return nil
+	}
+
+	var dirs []string
+	for _, name := range []string{"terraform_modules", ".terragrunt-cache"} {
+		if dir := filepath.Join(base, name); !security.IsSymlink(dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	return dirs
+}
+
 func (m *ModuleLoader) loadModuleFromPath(fullPath string) (*tfconfig.Module, error) {
+	// the dir is listed as given, but its files are read from a cleaned join
+	for _, p := range []string{fullPath, filepath.Clean(fullPath)} {
+		if err := security.CheckPathInRepo(p, m.DownloadDirs()...); err != nil {
+			return nil, fmt.Errorf("could not load module: %w", err)
+		}
+	}
+
 	mod := tfconfig.NewModule(fullPath)
 
 	fileInfos, err := os.ReadDir(fullPath)
@@ -708,6 +736,15 @@ func (m *ModuleLoader) loadModuleFromPath(fullPath string) (*tfconfig.Module, er
 	}
 
 	opentofuOverrides := make(map[string]struct{})
+
+	fileInfos = slices.DeleteFunc(fileInfos, func(info os.DirEntry) bool {
+		path := filepath.Join(fullPath, info.Name())
+		if err := security.CheckPathInRepo(path, m.DownloadDirs()...); err != nil {
+			m.logger.Debug().Err(err).Msg("skipping module file")
+			return true
+		}
+		return false
+	})
 
 	for _, info := range fileInfos {
 		if info.IsDir() {

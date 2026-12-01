@@ -975,3 +975,78 @@ func TestSourceMapRegexModule(t *testing.T) {
 	assert.Equal(t, "git::https://github.com/org/foo//modules/virtual_private_cloud", manifestModule.Source)
 	assert.Equal(t, "ref=virtual_private_cloud_v1.7.0", manifestModule.RawQuery)
 }
+
+func TestLoadModuleFromPath_ConfinedInAppMode(t *testing.T) {
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
+	cached := filepath.Join(tmp, config.InfracostDir, "terraform_modules", "abc")
+	for _, d := range []string{filepath.Join(repo, "mod"), cached, filepath.Join(tmp, config.InfracostDir, "other")} {
+		require.NoError(t, os.MkdirAll(d, 0700))
+	}
+	t.Chdir(repo)
+	t.Setenv("INFRACOST_CI_PLATFORM", "github_app")
+
+	m := &ModuleLoader{cachePath: tmp, logger: zerolog.Nop()}
+
+	for _, dir := range []string{filepath.Join(repo, "mod"), cached} {
+		_, err := m.loadModuleFromPath(dir)
+		assert.NoError(t, err, dir)
+	}
+
+	for _, dir := range []string{tmp, filepath.Join(tmp, config.InfracostDir), filepath.Join(tmp, config.InfracostDir, "other")} {
+		_, err := m.loadModuleFromPath(dir)
+		assert.Error(t, err, dir)
+	}
+}
+
+func TestDownloadDirs_IgnoresSymlinkedCache(t *testing.T) {
+	tmp := t.TempDir()
+	outside := filepath.Join(tmp, "outside")
+	require.NoError(t, os.MkdirAll(filepath.Join(outside, "terraform_modules"), 0700))
+
+	linked := filepath.Join(tmp, "linked")
+	require.NoError(t, os.MkdirAll(linked, 0700))
+	require.NoError(t, os.Symlink(outside, filepath.Join(linked, config.InfracostDir)))
+	assert.Empty(t, (&ModuleLoader{cachePath: linked}).DownloadDirs())
+
+	sub := filepath.Join(tmp, "sub")
+	require.NoError(t, os.MkdirAll(filepath.Join(sub, config.InfracostDir), 0700))
+	require.NoError(t, os.Symlink(filepath.Join(outside, "terraform_modules"), filepath.Join(sub, config.InfracostDir, "terraform_modules")))
+	assert.Equal(t, []string{filepath.Join(sub, config.InfracostDir, ".terragrunt-cache")}, (&ModuleLoader{cachePath: sub}).DownloadDirs())
+}
+
+func TestLoadModuleFromPath_ChecksCleanedPath(t *testing.T) {
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
+	deep := filepath.Join(repo, "a", "b")
+	for _, d := range []string{deep, filepath.Join(repo, "outside"), filepath.Join(tmp, "outside")} {
+		require.NoError(t, os.MkdirAll(d, 0700))
+	}
+	require.NoError(t, os.Symlink(deep, filepath.Join(repo, "deep")))
+	t.Chdir(repo)
+	t.Setenv("INFRACOST_CI_PLATFORM", "github_app")
+
+	m := &ModuleLoader{cachePath: repo, logger: zerolog.Nop()}
+	_, err := m.loadModuleFromPath(filepath.Join(repo, "deep") + "/../../outside")
+	assert.Error(t, err)
+}
+
+func TestLoadModuleFromPath_SkipsSymlinkedFilesOutsideRepo(t *testing.T) {
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
+	mod := filepath.Join(repo, "mod")
+	outside := filepath.Join(tmp, "outside")
+	require.NoError(t, os.MkdirAll(mod, 0700))
+	require.NoError(t, os.MkdirAll(outside, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(mod, "main.tf"), []byte(`variable "ok" {}`), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "leak.tf"), []byte(`variable "leak" {}`), 0600))
+	require.NoError(t, os.Symlink(filepath.Join(outside, "leak.tf"), filepath.Join(mod, "leak.tf")))
+	t.Chdir(repo)
+	t.Setenv("INFRACOST_CI_PLATFORM", "github_app")
+
+	m := &ModuleLoader{cachePath: repo, logger: zerolog.Nop(), hclParser: NewSharedHCLParser()}
+	loaded, err := m.loadModuleFromPath(mod)
+	require.NoError(t, err)
+	assert.Contains(t, loaded.Variables, "ok")
+	assert.NotContains(t, loaded.Variables, "leak")
+}

@@ -44,6 +44,7 @@ import (
 	"github.com/infracost/infracost/internal/hcl/modules"
 	"github.com/infracost/infracost/internal/metrics"
 	"github.com/infracost/infracost/internal/schema"
+	"github.com/infracost/infracost/internal/security"
 	infSync "github.com/infracost/infracost/internal/sync"
 	"github.com/infracost/infracost/internal/ui"
 )
@@ -821,6 +822,14 @@ func generateConfig(terragruntConfig *tgconfig.TerragruntConfig, opts *tgoptions
 	defer unlock()
 
 	for _, config := range terragruntConfig.GenerateConfigs {
+		target := config.Path
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(workingDir, target)
+		}
+		if !security.IsPathAllowedUncached(target, workingDir) {
+			return fmt.Errorf("generate path %s is outside the module directory", config.Path)
+		}
+
 		if err := codegen.WriteToFile(opts, workingDir, config); err != nil {
 			return err
 		}

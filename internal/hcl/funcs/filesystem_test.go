@@ -550,3 +550,19 @@ func TestIsFullPathWithinRepo_NoopOutsideHostedApp(t *testing.T) {
 	assert.NoError(t, isFullPathWithinRepo(repo, "evil/secret"),
 		"the guard must be a no-op outside the hosted github/gitlab app environment")
 }
+
+func TestIsFullPathWithinRepo_MatchesReaderCleaning(t *testing.T) {
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
+	deep := filepath.Join(repo, "a", "b", "c", "d")
+	require.NoError(t, os.MkdirAll(deep, 0700))
+	require.NoError(t, os.MkdirAll(filepath.Join(tmp, "outside"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(tmp, "outside", "secret"), []byte("TOP-SECRET"), 0600))
+	require.NoError(t, os.Symlink(deep, filepath.Join(repo, "deep")))
+
+	t.Chdir(repo)
+	t.Setenv("INFRACOST_CI_PLATFORM", "github_app")
+
+	assert.Error(t, isFullPathWithinRepo(repo, "deep/../../outside/secret"))
+	assert.Error(t, isFullPathWithinRepo(repo, filepath.Join(repo, "deep")+"/../../outside/secret"))
+}

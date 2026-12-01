@@ -66,3 +66,92 @@ func TestIsPathAllowed_HandlesNonExistentPaths(t *testing.T) {
 	assert.False(t, IsPathAllowed(filepath.Join(tmp, "elsewhere", "file.tf"), repo),
 		"a non-existent path outside the allowed parent must be rejected")
 }
+
+func TestCheckPathInRepo(t *testing.T) {
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
+	cache := filepath.Join(tmp, "cache")
+	outside := filepath.Join(tmp, "outside")
+	for _, d := range []string{repo, cache, outside} {
+		require.NoError(t, os.MkdirAll(d, 0700))
+	}
+	require.NoError(t, os.Symlink(outside, filepath.Join(repo, "evil")))
+	t.Chdir(repo)
+
+	t.Run("app mode", func(t *testing.T) {
+		t.Setenv("INFRACOST_CI_PLATFORM", "github_app")
+
+		assert.NoError(t, CheckPathInRepo("main.tfvars"))
+		assert.NoError(t, CheckPathInRepo(filepath.Join(cache, "x.tfvars"), cache))
+		assert.Error(t, CheckPathInRepo("../outside/x.tfvars"))
+		assert.Error(t, CheckPathInRepo(filepath.Join(outside, "x.tfvars")))
+		assert.Error(t, CheckPathInRepo("evil/x.tfvars"))
+		assert.Error(t, CheckPathInRepo(filepath.Join(cache, "x.tfvars")))
+	})
+
+	t.Run("cli mode", func(t *testing.T) {
+		t.Setenv("INFRACOST_CI_PLATFORM", "")
+
+		assert.NoError(t, CheckPathInRepo("../outside/x.tfvars"))
+	})
+}
+
+func TestIsPathAllowedUncached_SeesNewSymlinks(t *testing.T) {
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
+	outside := filepath.Join(tmp, "outside")
+	require.NoError(t, os.MkdirAll(repo, 0700))
+	require.NoError(t, os.MkdirAll(outside, 0700))
+
+	target := filepath.Join(repo, "link", "x.tf")
+	require.True(t, IsPathAllowed(target, repo))
+
+	require.NoError(t, os.Symlink(outside, filepath.Join(repo, "link")))
+	assert.False(t, IsPathAllowedUncached(target, repo))
+}
+
+func TestIsPathAllowed_DotDotAfterSymlink(t *testing.T) {
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
+	deep := filepath.Join(tmp, "outside", "deep")
+	require.NoError(t, os.MkdirAll(repo, 0700))
+	require.NoError(t, os.MkdirAll(deep, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(tmp, "outside", "secret"), []byte("x"), 0600))
+	require.NoError(t, os.Symlink(deep, filepath.Join(repo, "link")))
+
+	sep := string(filepath.Separator)
+	for _, path := range []string{
+		repo + sep + "link" + sep + ".." + sep + "secret",
+		repo + sep + "link" + sep + ".." + sep + "new.tf",
+	} {
+		assert.False(t, IsPathAllowed(path, repo), path)
+		assert.False(t, IsPathAllowedUncached(path, repo), path)
+	}
+
+	assert.True(t, IsPathAllowed(repo+sep+"a"+sep+".."+sep+"b.tf", repo))
+}
+
+func TestIsPathAllowed_DanglingAndLoopingSymlinks(t *testing.T) {
+	tmp := t.TempDir()
+	repo := filepath.Join(tmp, "repo")
+	require.NoError(t, os.MkdirAll(repo, 0700))
+	require.NoError(t, os.Symlink(filepath.Join(tmp, "missing.tf"), filepath.Join(repo, "dangling")))
+	require.NoError(t, os.Symlink("../missing-rel.tf", filepath.Join(repo, "dangling-rel")))
+	require.NoError(t, os.Symlink("loop-b", filepath.Join(repo, "loop-a")))
+	require.NoError(t, os.Symlink("loop-a", filepath.Join(repo, "loop-b")))
+
+	for _, name := range []string{"dangling", "dangling-rel", "loop-a"} {
+		path := filepath.Join(repo, name)
+		assert.False(t, IsPathAllowedUncached(path, repo), name)
+	}
+}
+
+func TestIsPathAllowed_FailsClosedOnUnreadableDir(t *testing.T) {
+	repo := t.TempDir()
+	locked := filepath.Join(repo, "locked")
+	require.NoError(t, os.MkdirAll(locked, 0700))
+	require.NoError(t, os.Chmod(locked, 0))
+	t.Cleanup(func() { _ = os.Chmod(locked, 0700) })
+
+	assert.False(t, IsPathAllowedUncached(filepath.Join(locked, "x.tf"), repo))
+}

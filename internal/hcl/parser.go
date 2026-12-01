@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/infracost/infracost/internal/extclient"
 	"github.com/infracost/infracost/internal/hcl/modules"
 	"github.com/infracost/infracost/internal/logging"
+	"github.com/infracost/infracost/internal/security"
 )
 
 var defaultTerraformWorkspaceName = "default"
@@ -348,6 +350,7 @@ func NewParser(projectRoot RootPath, envMatcher *EnvFileMatcher, moduleLoader *m
 	for _, option := range options {
 		option(p)
 	}
+	p.blockBuilder.AllowedDirs = moduleLoader.DownloadDirs()
 
 	// if the project name is not set by the user, we will use the detected env name
 	// as the project name.
@@ -483,7 +486,7 @@ func (p *Parser) ParseDirectory() (m *Module, err error) {
 	// load the initial root directory into a list of hcl files
 	// at this point these files have no schema associated with them.
 	hclTimer := metrics.GetTimer("hcl_file.load.duration", false, p.detectedProjectPath).Start()
-	files, err := loadDirectory(p.hclParser, p.logger, p.detectedProjectPath, false)
+	files, err := loadDirectory(p.hclParser, p.logger, p.detectedProjectPath, false, p.moduleLoader.DownloadDirs())
 	hclTimer.Stop()
 	if err != nil {
 		return m, err
@@ -744,6 +747,10 @@ func (p *Parser) loadVarFile(filename string) (map[string]cty.Value, error) {
 		return inputVars, nil
 	}
 
+	if err := security.CheckPathInRepo(filename, p.moduleLoader.DownloadDirs()...); err != nil {
+		return nil, fmt.Errorf("could not load var file: %w", err)
+	}
+
 	_, err := os.Stat(filename)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -803,13 +810,26 @@ type file struct {
 	hclFile *hcl.File
 }
 
-func loadDirectory(hclParser *modules.SharedHCLParser, logger zerolog.Logger, fullPath string, stopOnHCLError bool) ([]file, error) {
+func loadDirectory(hclParser *modules.SharedHCLParser, logger zerolog.Logger, fullPath string, stopOnHCLError bool, allowedDirs []string) ([]file, error) {
+	if err := security.CheckPathInRepo(fullPath, allowedDirs...); err != nil {
+		return nil, err
+	}
+
 	fileInfos, err := os.ReadDir(fullPath)
 	if err != nil {
 		return nil, err
 	}
 
 	files := make([]file, 0)
+
+	fileInfos = slices.DeleteFunc(fileInfos, func(info os.DirEntry) bool {
+		path := filepath.Join(fullPath, info.Name())
+		if err := security.CheckPathInRepo(path, allowedDirs...); err != nil {
+			logger.Debug().Err(err).Msg("skipping file")
+			return true
+		}
+		return false
+	})
 
 	opentofuOverrides := make(map[string]struct{})
 
