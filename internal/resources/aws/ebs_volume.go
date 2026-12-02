@@ -45,6 +45,7 @@ func (a *EBSVolume) BuildResource() *schema.Resource {
 	if a.Type == "" {
 		a.Type = "gp2"
 	}
+	a.Type = strings.ToLower(a.Type)
 
 	costComponents := make([]*schema.CostComponent, 0)
 	subResources := make([]*schema.Resource, 0)
@@ -112,7 +113,8 @@ func (a *EBSVolume) storageCostComponent() *schema.CostComponent {
 			Service:       strPtr("AmazonEC2"),
 			ProductFamily: strPtr("Storage"),
 			AttributeFilters: []*schema.AttributeFilter{
-				{Key: "volumeApiName", ValueRegex: strPtr(fmt.Sprintf("/%s/i", a.Type))},
+				{Key: "volumeApiName", Value: strPtr(a.Type)},
+				{Key: "usagetype", ValueRegex: regexPtr("^(?!.*MULTI_AZ).*$")},
 			},
 		},
 	}
@@ -130,7 +132,7 @@ func (a *EBSVolume) provisionedIOPSCostComponent(usageType string, iops int64) *
 			Service:       strPtr("AmazonEC2"),
 			ProductFamily: strPtr("System Operation"),
 			AttributeFilters: []*schema.AttributeFilter{
-				{Key: "volumeApiName", ValueRegex: strPtr(fmt.Sprintf("/%s/i", a.Type))},
+				{Key: "volumeApiName", Value: strPtr(a.Type)},
 				{Key: "usagetype", ValueRegex: strPtr(fmt.Sprintf("/%s/i", usageType))},
 			},
 		},
@@ -154,7 +156,7 @@ func (a *EBSVolume) ioRequestsCostComponent() *schema.CostComponent {
 			Service:       strPtr("AmazonEC2"),
 			ProductFamily: strPtr("System Operation"),
 			AttributeFilters: []*schema.AttributeFilter{
-				{Key: "volumeApiName", ValueRegex: strPtr(fmt.Sprintf("/%s/i", a.Type))},
+				{Key: "volumeApiName", Value: strPtr(a.Type)},
 				{Key: "usagetype", ValueRegex: strPtr("/EBS:VolumeIOUsage/i")},
 			},
 		},
@@ -177,7 +179,7 @@ func (a *EBSVolume) provisionedThroughputCostComponent() *schema.CostComponent {
 			Service:       strPtr("AmazonEC2"),
 			ProductFamily: strPtr("Provisioned Throughput"),
 			AttributeFilters: []*schema.AttributeFilter{
-				{Key: "volumeApiName", ValueRegex: strPtr(fmt.Sprintf("/%s/i", a.Type))},
+				{Key: "volumeApiName", Value: strPtr(a.Type)},
 				{Key: "usagetype", ValueRegex: strPtr("/VolumeP-Throughput.gp3/")},
 			},
 		},
