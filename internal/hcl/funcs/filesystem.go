@@ -220,9 +220,7 @@ func FileBase64(baseDir string, path cty.Value) (cty.Value, error) {
 // isFullPathWithinRepo joins path to the baseDir if needed and checks if
 // it is within the repository directory.
 func isFullPathWithinRepo(baseDir, path string) error {
-	// isFullPathWithinRepo is a no-op when not running in github/gitlab app env.
-	ciPlatform := os.Getenv("INFRACOST_CI_PLATFORM")
-	if ciPlatform != "github_app" && ciPlatform != "gitlab_app" {
+	if !security.IsAppMode() {
 		return nil
 	}
 
@@ -239,28 +237,5 @@ func isFullPathWithinRepo(baseDir, path string) error {
 }
 
 func isPathInRepo(path string) error {
-	// isPathInRepo is a no-op when not running in github/gitlab app env.
-	ciPlatform := os.Getenv("INFRACOST_CI_PLATFORM")
-	if ciPlatform != "github_app" && ciPlatform != "gitlab_app" {
-		return nil
-	}
-
-	wd, err := os.Getwd()
-	if err != nil {
-		return err
-	}
-
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(wd, path)
-	}
-
-	// security.IsPathAllowed resolves symlinks anywhere in the path (leaf and
-	// intermediate directory symlinks) before checking containment, so an
-	// in-repo symlink can't be used to escape the repository directory via a
-	// path like dir-link/secret whose leaf isn't itself a symlink.
-	if wd != "" && !security.IsPathAllowed(path, wd) {
-		return fmt.Errorf("file %s is not within the repository directory %s", path, wd)
-	}
-
-	return nil
+	return security.CheckPathInRepo(path)
 }

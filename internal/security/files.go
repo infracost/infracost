@@ -3,11 +3,39 @@
 package security
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 )
+
+// IsAppMode reports whether Infracost is running inside a hosted VCS app.
+func IsAppMode() bool {
+	p := os.Getenv("INFRACOST_CI_PLATFORM")
+	return p == "github_app" || p == "gitlab_app"
+}
+
+// CheckPathInRepo returns an error in app mode if path resolves outside the
+// working directory and any extraParents. It is a no-op outside app mode.
+func CheckPathInRepo(path string, extraParents ...string) error {
+	if !IsAppMode() {
+		return nil
+	}
+
+	wd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+
+	if !IsPathAllowed(path, append([]string{wd}, extraParents...)...) {
+		return fmt.Errorf("file %s is not within the repository directory %s", path, wd)
+	}
+
+	return nil
+}
 
 // IsPathAllowed checks if a path is within any of the supplied parent paths.
 // It is the containment security boundary: it resolves symlinks anywhere in
@@ -20,26 +48,42 @@ import (
 // Symlink resolution is cached process-wide via resolveCache so repeated calls
 // during a parse session don't repeat the (multiple) syscalls per path.
 func IsPathAllowed(path string, allowedParents ...string) bool {
+	return isPathAllowed(resolvePathCached, path, allowedParents...)
+}
+
+// IsPathAllowedUncached is IsPathAllowed without the resolve cache, for
+// callers that write files and so mustn't trust an earlier resolution.
+func IsPathAllowedUncached(path string, allowedParents ...string) bool {
+	return isPathAllowed(resolvePath, path, allowedParents...)
+}
+
+func isPathAllowed(resolve func(string) string, path string, allowedParents ...string) bool {
 	if path == "" {
 		path = "."
 	}
 
-	pathAbs, err := filepath.Abs(path)
+	pathAbs, err := absNoClean(path)
 	if err != nil {
 		return false
 	}
 
-	pathResolved := resolvePathCached(pathAbs)
+	pathResolved := resolve(pathAbs)
+	if pathResolved == "" {
+		return false
+	}
 
 	for _, parent := range allowedParents {
 		if parent == "" {
 			continue
 		}
-		parentAbs, err := filepath.Abs(parent)
+		parentAbs, err := absNoClean(parent)
 		if err != nil {
 			continue
 		}
-		parentResolved := resolvePathCached(parentAbs)
+		parentResolved := resolve(parentAbs)
+		if parentResolved == "" {
+			continue
+		}
 
 		if strings.HasPrefix(pathResolved+string(filepath.Separator), parentResolved+string(filepath.Separator)) {
 			return true
@@ -47,6 +91,19 @@ func IsPathAllowed(path string, allowedParents ...string) bool {
 	}
 
 	return false
+}
+
+// absNoClean is filepath.Abs without the lexical clean, which would drop a
+// "link/.." pair before the symlink is resolved.
+func absNoClean(path string) (string, error) {
+	if filepath.IsAbs(path) {
+		return path, nil
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	return wd + string(filepath.Separator) + path, nil
 }
 
 // resolveCache memoises symlink resolution keyed by absolute, uncleaned input
@@ -59,50 +116,69 @@ func resolvePathCached(pathAbs string) string {
 	if v, ok := resolveCache.Load(pathAbs); ok {
 		return v.(string)
 	}
-	resolved, err := RecursivelyResolveSymlink(pathAbs)
-	if err != nil {
-		resolved = pathAbs
-	}
-	resolved = filepath.Clean(resolved)
+	resolved := resolvePath(pathAbs)
 	resolveCache.Store(pathAbs, resolved)
 	return resolved
 }
 
-// RecursivelyResolveSymlink resolves symlinks anywhere in the path, not just
-// at the leaf. A leaf-only implementation misses intermediate directory
-// symlinks: a legitimate-looking path like /repo-root/dir-link/passwd, where
-// dir-link -> /etc, would pass an IsPathAllowed(/repo-root, ...) check because
-// the leaf "passwd" isn't a symlink — but reading the path actually opens
-// /etc/passwd, which is a path-traversal escape from the allowed-dirs sandbox.
-//
-// filepath.EvalSymlinks normally errors when any component of the path doesn't
-// exist (e.g. existence checks for candidate paths that aren't there yet). For
-// those cases we walk up to the longest existing prefix, resolve that, then
-// rejoin the missing tail — so prefix-matching still aligns with how parents
-// are themselves resolved.
-func RecursivelyResolveSymlink(path string) (string, error) {
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		return resolved, nil
+// resolvePath returns "" when the path can't be resolved, which callers treat
+// as not allowed.
+func resolvePath(pathAbs string) string {
+	resolved, err := RecursivelyResolveSymlink(pathAbs)
+	if err != nil {
+		return ""
 	}
-	// path or some ancestor doesn't exist. Walk up until we find an existing
-	// ancestor, resolve that, then append the missing tail.
-	missing := []string{}
-	dir := path
-	for {
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			// hit root without finding anything that exists; nothing to
-			// resolve, return the original cleaned path.
-			return filepath.Clean(path), nil
-		}
-		missing = append([]string{filepath.Base(dir)}, missing...)
-		dir = parent
-		resolved, err := filepath.EvalSymlinks(dir)
-		if err != nil {
+	return filepath.Clean(resolved)
+}
+
+// RecursivelyResolveSymlink resolves symlinks anywhere in an absolute path,
+// walking it one component at a time so that ".." applies to the resolved
+// parent, as the OS does, rather than being cleaned away first. Dangling
+// symlinks are followed too, since a write through one creates its target.
+// Components that don't exist yet are appended as-is.
+func RecursivelyResolveSymlink(path string) (string, error) {
+	return resolveSymlinks(path, 0)
+}
+
+const maxSymlinkDepth = 40
+
+func resolveSymlinks(path string, depth int) (string, error) {
+	if depth > maxSymlinkDepth {
+		return "", errors.New("too many levels of symbolic links")
+	}
+
+	vol := filepath.VolumeName(path)
+	resolved := vol + string(filepath.Separator)
+	for _, part := range strings.Split(path[len(vol):], string(filepath.Separator)) {
+		switch part {
+		case "", ".":
+			continue
+		case "..":
+			resolved = filepath.Dir(resolved)
 			continue
 		}
-		return filepath.Join(append([]string{resolved}, missing...)...), nil
+		resolved = filepath.Join(resolved, part)
+
+		info, err := os.Lstat(resolved)
+		if errors.Is(err, fs.ErrNotExist) || (err == nil && info.Mode()&os.ModeSymlink == 0) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+
+		target, err := os.Readlink(resolved)
+		if err != nil {
+			return "", err
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Dir(resolved) + string(filepath.Separator) + target
+		}
+		if resolved, err = resolveSymlinks(target, depth+1); err != nil {
+			return "", err
+		}
 	}
+	return resolved, nil
 }
 
 // IsSymlink returns true if the path's leaf is a symlink.
