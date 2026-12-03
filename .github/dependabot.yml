@@ -18,9 +18,3 @@ updates:
       - infracost/engineering
     labels:
       - dependencies
-  - package-ecosystem: docker
-    directory: "/"
-    schedule:
-      interval: weekly
-    allow:
-      - dependency-name: "chainguard/wolfi-base"
