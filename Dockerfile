@@ -50,18 +50,9 @@ RUN NO_DIRTY=true make build
 RUN chmod +x /app/build/infracost
 
 # Application
-FROM alpine:3.24 AS app
+FROM cgr.dev/chainguard/wolfi-base:latest@sha256:37b0731176b66bf79b928f00b7f0c650d18c633a862ac6b131eef58d2072e709 AS app
 # Tools needed for running diffs in CI integrations
-RUN apk --no-cache add ca-certificates openssl openssh-client curl git bash
-
-# The jq package provided by alpine:3.15 (jq 1.6-rc1) is flagged as a
-# high severity vulnerability, so we install the latest release ourselves
-# Reference: https://nvd.nist.gov/vuln/detail/CVE-2016-4074 (this is present on jq-1.6-rc1 as well)
-RUN \
-    # Install jq-1.6 (final release)
-    curl -s -L -o /tmp/jq https://github.com/stedolan/jq/releases/download/jq-1.6/jq-linux64 && \
-    mv /tmp/jq /usr/local/bin/jq && \
-    chmod +x /usr/local/bin/jq
+RUN apk add --no-cache ca-certificates-bundle openssl openssh-client curl git bash jq
 
 WORKDIR /root/
 # Scripts are used by CI integrations and other use-cases
