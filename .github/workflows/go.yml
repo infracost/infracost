@@ -39,11 +39,16 @@ jobs:
           terragrunt --version
 
       - name: Test (unit and shared integration)
+        if: github.actor != 'dependabot[bot]'
         run: make test_shared_int
         env:
-          INFRACOST_API_KEY: "00000000000000000000000000000000"
+          INFRACOST_API_KEY: ${{ secrets.INFRACOST_API_KEY }}
           INFRACOST_LOG_LEVEL: info
           INFRACOST_TERRAFORM_CLOUD_TOKEN: ${{ secrets.TERRAFORM_CLOUD_TOKEN }}
+
+      - name: Test (unit, without pricing API)
+        if: github.actor == 'dependabot[bot]'
+        run: go test $(go list ./... | grep -v -E '/cmd/infracost$|/internal/providers/terraform/(aws|google|azure)')
 
       - name: Parser benchmarks
         run: make parser_benchmarks
@@ -58,26 +63,29 @@ jobs:
             trace.out
 
       - name: Test example works ok from CLI
+        if: github.actor != 'dependabot[bot]'
         run: |
           make run --silent ARGS="breakdown --path examples/terraform --usage-file=examples/terraform/infracost-usage.yml --format json" > infracost-output.json
           [ -s infracost-output.json ] || (echo "file is empty" && exit 1)
           jq '.' infracost-output.json
         env:
-          INFRACOST_API_KEY: "00000000000000000000000000000000"
+          INFRACOST_API_KEY: ${{ secrets.INFRACOST_API_KEY }}
           INFRACOST_LOG_LEVEL: info
 
       - name: Test example works ok from config file
+        if: github.actor != 'dependabot[bot]'
         run: |
           make run --silent ARGS="breakdown --config-file=infracost-example.yml"
           [ -s infracost-output.json ] || (echo "file is empty" && exit 1)
           jq '.' infracost-output.json
         env:
-          INFRACOST_API_KEY: "00000000000000000000000000000000"
+          INFRACOST_API_KEY: ${{ secrets.INFRACOST_API_KEY }}
           INFRACOST_LOG_LEVEL: info
 
   integration_aws:
     name: Integration tests (AWS)
     needs: build
+    if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -93,12 +101,13 @@ jobs:
       - name: Test (AWS)
         run: make test_aws
         env:
-          INFRACOST_API_KEY: "00000000000000000000000000000000"
+          INFRACOST_API_KEY: ${{ secrets.INFRACOST_API_KEY }}
           INFRACOST_LOG_LEVEL: info
 
   integration_google:
     name: Integration tests (Google)
     needs: build
+    if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -114,12 +123,13 @@ jobs:
       - name: Test (Google)
         run: make test_google
         env:
-          INFRACOST_API_KEY: "00000000000000000000000000000000"
+          INFRACOST_API_KEY: ${{ secrets.INFRACOST_API_KEY }}
           INFRACOST_LOG_LEVEL: info
 
   integration_azure:
     name: Integration tests (Azure)
     needs: build
+    if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -136,7 +146,7 @@ jobs:
         run: make test_azure
         if: env.ARM_SUBSCRIPTION_ID != ''
         env:
-          INFRACOST_API_KEY: "00000000000000000000000000000000"
+          INFRACOST_API_KEY: ${{ secrets.INFRACOST_API_KEY }}
           INFRACOST_LOG_LEVEL: info
           ARM_SUBSCRIPTION_ID: ${{ secrets.ARM_SUBSCRIPTION_ID }}
           ARM_TENANT_ID: ${{ secrets.ARM_TENANT_ID }}
