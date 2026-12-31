@@ -205,6 +205,26 @@ func TestUsageMap_Get(t *testing.T) {
 				Address: `module.mod["test2"].aws_lambda_function.test["foo"]`,
 			},
 		},
+		{
+			address: `aws_lambda_function.hello_world["foo"]`,
+			usage: NewUsageMapFromInterface(map[string]interface{}{
+				`aws_lambda_function`: map[string]interface{}{
+					"nested": map[string]interface{}{"a": 1, "b": 1, "c": 1, "deep": map[string]interface{}{"x": 1, "y": 1}},
+				},
+				`aws_lambda_function.hello_world[*]`: map[string]interface{}{
+					"nested": map[string]interface{}{"b": 2, "c": 2, "deep": map[string]interface{}{"x": 2}},
+				},
+				`aws_lambda_function.hello_world["foo"]`: map[string]interface{}{
+					"nested": map[string]interface{}{"c": 0},
+				},
+			}),
+			want: &UsageData{
+				Attributes: map[string]gjson.Result{
+					"nested": gjson.Parse(`{"a":1,"b":2,"c":0,"deep":{"x":2,"y":1}}`),
+				},
+				Address: `aws_lambda_function.hello_world["foo"]`,
+			},
+		},
 	}
 
 	for _, tt := range tests {
